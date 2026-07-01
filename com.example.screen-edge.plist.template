@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- Change the Label to match the filename you save this as, e.g.
+         com.yourname.screen-edge.plist -->
+    <key>Label</key>
+    <string>com.example.screen-edge</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <!-- Path to the screen-edge script -->
+        <string>/Users/USERNAME/.local/bin/screen-edge</string>
+
+        <!-- Edge to watch: right, left, top, or bottom -->
+        <string>--edge</string>
+        <string>right</string>
+
+        <!-- Seconds the cursor must dwell at the edge before triggering -->
+        <string>--dwell</string>
+        <string>0.4</string>
+
+        <!-- Dead-time after a trigger (seconds) -->
+        <string>--cooldown</string>
+        <string>4.0</string>
+
+        <!-- Command to run on trigger. This example switches all locally
+             connected Logitech devices to host 1 using logitech-flow-kvm.
+             Replace with whatever command your setup needs. -->
+        <string>--</string>
+        <string>/Users/USERNAME/.local/bin/logitech-flow-kvm</string>
+        <string>switch-local</string>
+        <string>1</string>
+    </array>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>KeepAlive</key>
+    <true/>
+
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PYTHONUNBUFFERED</key>
+        <string>1</string>
+    </dict>
+
+    <key>StandardOutPath</key>
+    <string>/Users/USERNAME/Library/Logs/screen-edge.log</string>
+
+    <key>StandardErrorPath</key>
+    <string>/Users/USERNAME/Library/Logs/screen-edge.log</string>
+</dict>
+</plist>

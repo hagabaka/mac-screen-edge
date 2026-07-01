@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Run a command when the cursor dwells at a screen edge (macOS only).
+
+Uses CoreGraphics via ctypes — no extra dependencies beyond the standard
+library. Works on macOS 10.15+. Runs forever as a daemon until killed.
+
+Usage:
+  screen-edge [--edge {right,left,top,bottom}] [--dwell SECS]
+              [--cooldown SECS] [--rearm-px PX] [--threshold-px PX]
+              -- COMMAND [ARGS...]
+
+Example (LaunchAgent):
+  screen-edge --edge right --dwell 0.4 -- logitech-flow-kvm switch-local 1
+"""
+
+import argparse
+import ctypes
+import ctypes.util
+import subprocess
+import sys
+import time
+
+
+POLL_SECONDS = 0.05
+
+
+def _setup_cg():
+    lib = ctypes.CDLL(ctypes.util.find_library("ApplicationServices"))
+
+    class CGPoint(ctypes.Structure):
+        _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+    class CGSize(ctypes.Structure):
+        _fields_ = [("width", ctypes.c_double), ("height", ctypes.c_double)]
+
+    class CGRect(ctypes.Structure):
+        _fields_ = [("origin", CGPoint), ("size", CGSize)]
+
+    lib.CGEventCreate.restype = ctypes.c_void_p
+    lib.CGEventCreate.argtypes = [ctypes.c_void_p]
+    lib.CGEventGetLocation.restype = CGPoint
+    lib.CGEventGetLocation.argtypes = [ctypes.c_void_p]
+    lib.CFRelease.restype = None
+    lib.CFRelease.argtypes = [ctypes.c_void_p]
+    lib.CGMainDisplayID.restype = ctypes.c_uint32
+    lib.CGMainDisplayID.argtypes = []
+    lib.CGDisplayBounds.restype = CGRect
+    lib.CGDisplayBounds.argtypes = [ctypes.c_uint32]
+    return lib
+
+
+def _cursor_pos(cg):
+    ev = cg.CGEventCreate(None)
+    pt = cg.CGEventGetLocation(ev)
+    cg.CFRelease(ev)
+    return pt.x, pt.y
+
+
+def _at_edge(x, y, edge, bounds, threshold_px):
+    ox, oy, w, h = bounds
+    if edge == "right":
+        return x >= (ox + w) - threshold_px
+    if edge == "left":
+        return x <= ox + threshold_px
+    if edge == "top":
+        return y <= oy + threshold_px
+    if edge == "bottom":
+        return y >= (oy + h) - threshold_px
+
+
+def _far_from_edge(x, y, edge, bounds, rearm_px):
+    ox, oy, w, h = bounds
+    if edge == "right":
+        return x < (ox + w) - rearm_px
+    if edge == "left":
+        return x > ox + rearm_px
+    if edge == "top":
+        return y > oy + rearm_px
+    if edge == "bottom":
+        return y < (oy + h) - rearm_px
+
+
+def run(cmd, edge, dwell, cooldown, rearm_px, threshold_px):
+    try:
+        cg = _setup_cg()
+        display = cg.CGMainDisplayID()
+        r = cg.CGDisplayBounds(display)
+        bounds = (r.origin.x, r.origin.y, r.size.width, r.size.height)
+    except Exception as exc:
+        print(f"screen-edge: CoreGraphics unavailable: {exc}", file=sys.stderr, flush=True)
+        sys.exit(1)
+
+    armed = True
+    at_edge_since = None
+    last_trigger = 0.0
+
+    print(
+        f"screen-edge: watching {edge} edge "
+        f"(dwell={dwell}s cooldown={cooldown}s threshold={threshold_px}px rearm={rearm_px}px)",
+        flush=True,
+    )
+
+    while True:
+        time.sleep(POLL_SECONDS)
+        try:
+            x, y = _cursor_pos(cg)
+        except Exception:
+            at_edge_since = None
+            continue
+
+        if _far_from_edge(x, y, edge, bounds, rearm_px):
+            armed = True
+
+        if not _at_edge(x, y, edge, bounds, threshold_px):
+            at_edge_since = None
+            continue
+
+        now = time.time()
+        if at_edge_since is None:
+            at_edge_since = now
+            continue
+
+        if (
+            armed
+            and now - at_edge_since >= dwell
+            and now - last_trigger >= cooldown
+        ):
+            armed = False
+            at_edge_since = None
+            last_trigger = now
+            print(f"screen-edge: triggered ({edge} edge), running: {cmd}", flush=True)
+            try:
+                subprocess.run(cmd)
+            except Exception as exc:
+                print(f"screen-edge: command failed: {exc}", file=sys.stderr, flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "--edge",
+        choices=["right", "left", "top", "bottom"],
+        default="right",
+        help="Which screen edge to watch (default: right)",
+    )
+    parser.add_argument(
+        "--dwell",
+        type=float,
+        default=0.4,
+        metavar="SECS",
+        help="Seconds the cursor must stay at the edge before triggering (default: 0.4)",
+    )
+    parser.add_argument(
+        "--cooldown",
+        type=float,
+        default=4.0,
+        metavar="SECS",
+        help="Dead-time after a trigger before re-arming (default: 4.0)",
+    )
+    parser.add_argument(
+        "--rearm-px",
+        type=int,
+        default=200,
+        metavar="PX",
+        help="Distance from edge the cursor must travel to re-arm (default: 200)",
+    )
+    parser.add_argument(
+        "--threshold-px",
+        type=int,
+        default=3,
+        metavar="PX",
+        help="Pixels from edge that counts as 'at edge' (default: 3)",
+    )
+    parser.add_argument(
+        "command",
+        nargs=argparse.REMAINDER,
+        help="Command to run on trigger; optionally preceded by --",
+    )
+
+    args = parser.parse_args()
+
+    cmd = args.command
+    if cmd and cmd[0] == "--":
+        cmd = cmd[1:]
+
+    if not cmd:
+        parser.error("a command to run is required (pass it after --)")
+
+    run(
+        cmd=cmd,
+        edge=args.edge,
+        dwell=args.dwell,
+        cooldown=args.cooldown,
+        rearm_px=args.rearm_px,
+        threshold_px=args.threshold_px,
+    )
+
+
+if __name__ == "__main__":
+    main()
